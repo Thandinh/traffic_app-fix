@@ -1,0 +1,12 @@
+flask
+flask-cors
+ultralytics
+opencv-python-headless
+numpy
+tqdm
+tabulate
+matplotlib
+reportlab
+openpyxl
+pandas
+pillow

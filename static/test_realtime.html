@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Test Real-time Detection</title>
+    <style>
+        body { font-family: Arial, sans-serif; padding: 20px; }
+        video, canvas { border: 2px solid #333; border-radius: 8px; }
+        .container { max-width: 800px; margin: 0 auto; }
+        button { padding: 10px 20px; margin: 5px; font-size: 16px; }
+        .stats { background: #f0f0f0; padding: 15px; margin: 10px 0; border-radius: 5px; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h2>Real-time Detection Test</h2>
+        
+        <div>
+            <button id="startBtn">Start Camera</button>
+            <button id="detectBtn" disabled>Start Detection</button>
+            <button id="stopBtn" disabled>Stop Detection</button>
+        </div>
+        
+        <div style="margin: 20px 0;">
+            <video id="video" width="640" height="480" autoplay style="display:none;"></video>
+            <canvas id="canvas" width="640" height="480" style="display:none;"></canvas>
+            <canvas id="output" width="640" height="480"></canvas>
+        </div>
+        
+        <div class="stats">
+            <div><strong>FPS:</strong> <span id="fps">0</span></div>
+            <div><strong>Vehicles:</strong> <span id="vehicles">0</span></div>
+            <div><strong>Density:</strong> <span id="density">0%</span></div>
+            <div><strong>Status:</strong> <span id="status">Idle</span></div>
+            <div id="breakdown"></div>
+        </div>
+        
+        <div id="log" style="background: #000; color: #0f0; padding: 10px; font-family: monospace; height: 200px; overflow-y: auto;"></div>
+    </div>
+
+    <script>
+        const video = document.getElementById('video');
+        const canvas = document.getElementById('canvas');
+        const output = document.getElementById('output');
+        const startBtn = document.getElementById('startBtn');
+        const detectBtn = document.getElementById('detectBtn');
+        const stopBtn = document.getElementById('stopBtn');
+        
+        let stream = null;
+        let interval = null;
+        let isProcessing = false;
+        let frameCount = 0;
+        let lastTime = Date.now();
+        
+        function log(msg) {
+            const logDiv = document.getElementById('log');
+            const time = new Date().toLocaleTimeString();
+            logDiv.innerHTML += `[${time}] ${msg}<br>`;
+            logDiv.scrollTop = logDiv.scrollHeight;
+            console.log(msg);
+        }
+        
+        startBtn.onclick = async () => {
+            try {
+                log('Requesting camera access...');
+                stream = await navigator.mediaDevices.getUserMedia({ 
+                    video: { width: 640, height: 480 }, 
+                    audio: false 
+                });
+                video.srcObject = stream;
+                log('Camera started successfully');
+                
+                detectBtn.disabled = false;
+                startBtn.disabled = true;
+                
+                // Show video frame on output canvas
+                setTimeout(() => {
+                    const ctx = output.getContext('2d');
+                    ctx.drawImage(video, 0, 0);
+                    log('Initial frame drawn');
+                }, 500);
+                
+            } catch (e) {
+                log('ERROR: ' + e.message);
+                alert('Cannot access camera: ' + e.message);
+            }
+        };
+        
+        detectBtn.onclick = () => {
+            log('Starting real-time detection...');
+            detectBtn.disabled = true;
+            stopBtn.disabled = false;
+            document.getElementById('status').textContent = 'Detecting...';
+            
+            frameCount = 0;
+            lastTime = Date.now();
+            
+            interval = setInterval(processFrame, 200); // 5 FPS
+            log('Detection loop started (5 FPS)');
+        };
+        
+        stopBtn.onclick = () => {
+            if (interval) {
+                clearInterval(interval);
+                interval = null;
+            }
+            log('Detection stopped');
+            detectBtn.disabled = false;
+            stopBtn.disabled = true;
+            document.getElementById('status').textContent = 'Stopped';
+            isProcessing = false;
+        };
+        
+        async function processFrame() {
+            if (isProcessing) {
+                log('Skipping frame (still processing previous)');
+                return;
+            }
+            
+            isProcessing = true;
+            
+            try {
+                // Capture frame
+                canvas.width = video.videoWidth || 640;
+                canvas.height = video.videoHeight || 480;
+                const ctx = canvas.getContext('2d');
+                ctx.drawImage(video, 0, 0);
+                
+                const dataUrl = canvas.toDataURL('image/jpeg', 0.7);
+                log('Frame captured, sending to server...');
+                
+                const response = await fetch('/api/detect_realtime', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ image: dataUrl })
+                });
+                
+                const data = await response.json();
+                log(`Response: ${data.status}, Vehicles: ${data.total}`);
+                
+                if (data.status === 'ok') {
+                    // Draw annotated image
+                    const img = new Image();
+                    img.onload = () => {
+                        const outCtx = output.getContext('2d');
+                        output.width = canvas.width;
+                        output.height = canvas.height;
+                        outCtx.drawImage(img, 0, 0);
+                        log('Frame rendered on output canvas');
+                    };
+                    img.onerror = () => {
+                        log('ERROR: Failed to load annotated image');
+                    };
+                    img.src = data.annotated;
+                    
+                    // Update stats
+                    frameCount++;
+                    const now = Date.now();
+                    const elapsed = (now - lastTime) / 1000;
+                    if (elapsed >= 1) {
+                        const fps = frameCount / elapsed;
+                        document.getElementById('fps').textContent = fps.toFixed(1);
+                        frameCount = 0;
+                        lastTime = now;
+                    }
+                    
+                    document.getElementById('vehicles').textContent = data.total || 0;
+                    document.getElementById('density').textContent = (data.density || 0) + '%';
+                    
+                    // Breakdown
+                    if (data.counts && Object.keys(data.counts).length > 0) {
+                        let html = '<strong>Breakdown:</strong> ';
+                        for (const [vehicle, count] of Object.entries(data.counts)) {
+                            html += `${vehicle}: ${count} | `;
+                        }
+                        document.getElementById('breakdown').innerHTML = html;
+                    }
+                } else {
+                    log('ERROR: ' + data.message);
+                }
+                
+            } catch (e) {
+                log('ERROR: ' + e.message);
+                console.error(e);
+            } finally {
+                isProcessing = false;
+            }
+        }
+        
+        log('Page loaded. Click "Start Camera" to begin.');
+    </script>
+</body>
+</html>
